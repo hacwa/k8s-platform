@@ -1,0 +1,74 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mattermost-backup
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mattermost-backup
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: mattermost-backup
+      annotations:
+        backup.velero.io/backup-volumes: db-backups
+        pre.hook.backup.velero.io/container: backup
+        pre.hook.backup.velero.io/command: '["/bin/bash","/opt/mattermost-db/backup.sh"]'
+        pre.hook.backup.velero.io/on-error: Fail
+        pre.hook.backup.velero.io/timeout: 10m
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: backup
+          image: docker.io/library/postgres:17.12-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7
+          command: [/bin/sleep, infinity]
+          env:
+            - name: PGHOST
+              value: mattermost-postgresql
+            - name: PGDATABASE
+              value: mattermost
+            - name: PGUSER
+              value: mattermost
+            - name: PGCONNECT_TIMEOUT
+              value: "10"
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mattermost-auth
+                  key: postgresql-password
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: db-backups
+              mountPath: /backups
+            - name: scripts
+              mountPath: /opt/mattermost-db
+              readOnly: true
+      volumes:
+        - name: db-backups
+          persistentVolumeClaim:
+            claimName: mattermost-postgresql-backups
+        - name: scripts
+          configMap:
+            name: mattermost-postgresql-scripts
