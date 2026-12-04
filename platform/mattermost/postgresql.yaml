@@ -1,0 +1,119 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: mattermost-postgresql
+spec:
+  selector:
+    app.kubernetes.io/name: mattermost-postgresql
+  ports:
+    - name: postgresql
+      port: 5432
+      targetPort: postgresql
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mattermost-postgresql
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: mattermost-postgresql
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: mattermost
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: mattermost-backup
+      ports:
+        - protocol: TCP
+          port: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mattermost-postgresql
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  serviceName: mattermost-postgresql
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mattermost-postgresql
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: mattermost-postgresql
+        velero.io/exclude-from-backup: "true"
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 120
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: postgresql
+          image: docker.io/library/postgres:17.12-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7
+          command: [/bin/bash, /opt/mattermost-db/start.sh]
+          ports:
+            - name: postgresql
+              containerPort: 5432
+          env:
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+            - name: MATTERMOST_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mattermost-auth
+                  key: postgresql-password
+          startupProbe:
+            exec:
+              command: [pg_isready, -h, 127.0.0.1, -d, mattermost, -U, mattermost]
+            periodSeconds: 5
+            failureThreshold: 180
+          readinessProbe:
+            exec:
+              command: [pg_isready, -h, 127.0.0.1, -d, mattermost, -U, mattermost]
+            periodSeconds: 5
+          livenessProbe:
+            exec:
+              command: [pg_isready, -h, 127.0.0.1, -d, mattermost, -U, mattermost]
+            periodSeconds: 15
+            failureThreshold: 6
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: db-data
+              mountPath: /var/lib/postgresql/data
+            - name: db-backups
+              mountPath: /backups
+              readOnly: true
+            - name: scripts
+              mountPath: /opt/mattermost-db
+              readOnly: true
+      volumes:
+        - name: db-data
+          persistentVolumeClaim:
+            claimName: mattermost-postgresql-data
+        - name: db-backups
+          persistentVolumeClaim:
+            claimName: mattermost-postgresql-backups
+        - name: scripts
+          configMap:
+            name: mattermost-postgresql-scripts
